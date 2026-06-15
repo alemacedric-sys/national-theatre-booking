@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>My Bookings — National Theatre Booking</title>
+  <link rel="stylesheet" href="/css/style.css" />
+</head>
+<body>
+  <nav class="navbar" id="navbar"></nav>
+
+  <div class="page">
+    <div class="container">
+      <h1>My Bookings</h1>
+      <div id="alertBox"></div>
+      <div id="bookingsList" class="grid grid-2 mt-2">
+        <p class="text-muted">Loading...</p>
+      </div>
+    </div>
+  </div>
+
+  <script src="/js/common.js"></script>
+  <script>
+    async function init() {
+      const user = await requireAuth();
+      if (!user) return;
+      await loadBookings();
+    }
+
+    async function loadBookings() {
+      const list = document.getElementById('bookingsList');
+      const alertBox = document.getElementById('alertBox');
+
+      try {
+        const { reservations } = await apiRequest('/my-reservations');
+
+        if (reservations.length === 0) {
+          list.innerHTML = '<p class="text-muted">You have no bookings yet. <a href="/index.html">Browse shows</a>.</p>';
+          return;
+        }
+
+        list.innerHTML = reservations.map(renderBookingCard).join('');
+
+        list.querySelectorAll('[data-cancel-id]').forEach((btn) => {
+          btn.addEventListener('click', () => cancelReservation(btn.dataset.cancelId));
+        });
+      } catch (err) {
+        showAlert(alertBox, err.message);
+        list.innerHTML = '';
+      }
+    }
+
+    function renderBookingCard(r) {
+      const seatLabels = (r.seats || [])
+        .map((s) => `${s.row_label}${s.seat_number}`)
+        .sort()
+        .join(', ');
+
+      const canCancel = r.status === 'held' || r.status === 'confirmed';
+
+      return `
+        <div class="card">
+          <div class="flex-between">
+            <h3>${escapeHtml(r.show.event.title)}</h3>
+            <span class="status-pill status-${r.status}">${r.status}</span>
+          </div>
+          <p class="text-muted">${formatDateTime(r.show.date_time)}</p>
+          <p><strong>Seats:</strong> ${seatLabels || '—'}</p>
+          <p><strong>Total:</strong> ${formatUGX(r.total_amount)}</p>
+          ${r.payment ? `<p><strong>Payment:</strong> ${r.payment.method.replace('_', ' ')} — ${r.payment.status}</p>` : ''}
+          ${
+            canCancel
+              ? `<button class="btn btn-danger" data-cancel-id="${r.id}">Cancel Booking</button>`
+              : ''
+          }
+        </div>
+      `;
+    }
+
+    async function cancelReservation(id) {
+      const alertBox = document.getElementById('alertBox');
+      if (!confirm('Are you sure you want to cancel this booking?')) return;
+
+      try {
+        await apiRequest(`/reservations/${id}/cancel`, { method: 'POST' });
+        showAlert(alertBox, 'Booking cancelled.', 'success');
+        await loadBookings();
+      } catch (err) {
+        showAlert(alertBox, err.message);
+      }
+    }
+
+    renderNavbar();
+    init();
+  </script>
+</body>
+</html>

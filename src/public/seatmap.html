@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Select Seats — National Theatre Booking</title>
+  <link rel="stylesheet" href="/css/style.css" />
+</head>
+<body>
+  <nav class="navbar" id="navbar"></nav>
+
+  <div class="page">
+    <div class="container">
+      <div id="alertBox"></div>
+      <div id="showInfo"></div>
+
+      <div class="card">
+        <div class="stage">Stage</div>
+        <div class="seatmap-wrapper">
+          <div id="seatmap" class="seatmap">
+            <p class="text-muted">Loading seat map...</p>
+          </div>
+        </div>
+        <div class="legend">
+          <div class="legend-item"><span class="legend-swatch" style="background: rgba(212,168,67,0.25); border:1px solid #d4a843;"></span> VIP</div>
+          <div class="legend-item"><span class="legend-swatch" style="background: rgba(90,143,214,0.25); border:1px solid #5a8fd6;"></span> Regular</div>
+          <div class="legend-item"><span class="legend-swatch" style="background: rgba(142,123,214,0.25); border:1px solid #8e7bd6;"></span> Balcony</div>
+          <div class="legend-item"><span class="legend-swatch" style="background: var(--color-success);"></span> Selected</div>
+          <div class="legend-item"><span class="legend-swatch" style="background: var(--color-warning);"></span> Held</div>
+          <div class="legend-item"><span class="legend-swatch" style="background: var(--color-danger);"></span> Booked</div>
+        </div>
+      </div>
+
+      <div class="card mt-2">
+        <div class="flex-between">
+          <div>
+            <h3>Your Selection</h3>
+            <p id="selectionSummary" class="text-muted">No seats selected.</p>
+          </div>
+          <div class="text-center">
+            <div class="kpi-value" id="totalPrice">UGX 0</div>
+            <div class="kpi-label">Total</div>
+          </div>
+        </div>
+        <button id="reserveBtn" class="btn mt-2" disabled>Hold Seats &amp; Continue to Payment</button>
+      </div>
+
+      <!-- Payment modal-ish section, shown after reservation is held -->
+      <div id="paymentSection" class="card mt-2 hidden">
+        <h3>Confirm Payment</h3>
+        <p class="text-muted">Your seats are held for 10 minutes. Choose a payment method to confirm.</p>
+        <div id="holdInfo"></div>
+        <div class="form-group">
+          <label for="paymentMethod">Payment Method</label>
+          <select id="paymentMethod">
+            <option value="mobile_money">Mobile Money (MTN/Airtel)</option>
+            <option value="card">Card</option>
+            <option value="cash">Cash at Box Office</option>
+          </select>
+        </div>
+        <div class="flex-between">
+          <button id="cancelHoldBtn" class="btn btn-secondary">Cancel Hold</button>
+          <button id="payBtn" class="btn">Pay Now</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/js/common.js"></script>
+  <script>
+    const params = new URLSearchParams(window.location.search);
+    const showId = params.get('showId');
+
+    let seatsData = [];
+    let selectedSeatIds = new Set();
+    let activeReservation = null;
+
+    async function init() {
+      const user = await renderNavbar();
+      const alertBox = document.getElementById('alertBox');
+
+      if (!showId) {
+        showAlert(alertBox, 'No show selected. Please choose a show from the events page.');
+        return;
+      }
+
+      await loadSeatMap();
+    }
+
+    async function loadSeatMap() {
+      const alertBox = document.getElementById('alertBox');
+      const seatmapEl = document.getElementById('seatmap');
+      const showInfoEl = document.getElementById('showInfo');
+
+      try {
+        const { show, seats } = await apiRequest(`/shows/${showId}/seatmap`);
+        seatsData = seats;
+
+        showInfoEl.innerHTML = `
+          <h1>${escapeHtml(show.event.title)}</h1>
+          <p class="text-muted">${formatDateTime(show.date_time)} &middot; Base price ${formatUGX(show.base_price)}</p>
+        `;
+
+        renderSeatmap();
+        updateSummary();
+      } catch (err) {
+        showAlert(alertBox, err.message);
+        seatmapEl.innerHTML = '';
+      }
+    }
+
+    function renderSeatmap() {
+      const seatmapEl = document.getElementById('seatmap');
+
+      // Group seats by row
+      const rows = {};
+      for (const seat of seatsData) {
+        if (!rows[seat.row_label]) rows[seat.row_label] = [];
+        rows[seat.row_label].push(seat);
+      }
+
+      const rowKeys = Object.keys(rows).sort();
+
+      seatmapEl.innerHTML = rowKeys
+        .map((rowLabel) => {
+          const seats = rows[rowLabel].sort((a, b) => a.seat_number - b.seat_number);
+          const seatEls = seats
+            .map((seat) => {
+              let statusClass = `seat-${seat.status}`;
+              if (selectedSeatIds.has(seat.id)) statusClass = 'seat-selected';
+              return `<div class="seat seat-${seat.category} ${statusClass}"
+                           data-seat-id="${seat.id}"
+                           title="${rowLabel}${seat.seat_number} — ${seat.category} — ${formatUGX(seat.price)}">
+                        ${seat.seat_number}
+                      </div>`;
+            })
+            .join('');
+          return `<div class="seat-row"><div class="seat-row-label">${rowLabel}</div>${seatEls}</div>`;
+        })
+        .join('');
+
+      // Attach click handlers
+      seatmapEl.querySelectorAll('.seat').forEach((el) => {
+        el.addEventListener('click', () => onSeatClick(Number(el.dataset.seatId)));
+      });
+    }
+
+    function onSeatClick(seatId) {
+      if (activeReservation) return; // locked while payment pending
+
+      const seat = seatsData.find((s) => s.id === seatId);
+      if (!seat || seat.status !== 'available') return;
+
+      if (selectedSeatIds.has(seatId)) {
+        selectedSeatIds.delete(seatId);
+      } else {
+        selectedSeatIds.add(seatId);
+      }
+
+      renderSeatmap();
+      updateSummary();
+    }
+
+    function updateSummary() {
+      const summaryEl = document.getElementById('selectionSummary');
+      const totalEl = document.getElementById('totalPrice');
+      const reserveBtn = document.getElementById('reserveBtn');
+
+      const selectedSeats = seatsData.filter((s) => selectedSeatIds.has(s.id));
+
+      if (selectedSeats.length === 0) {
+        summaryEl.textContent = 'No seats selected.';
+        totalEl.textContent = formatUGX(0);
+        reserveBtn.disabled = true;
+        return;
+      }
+
+      const labels = selectedSeats
+        .map((s) => `${s.row_label}${s.seat_number} (${s.category})`)
+        .join(', ');
+      const total = selectedSeats.reduce((sum, s) => sum + s.price, 0);
+
+      summaryEl.textContent = labels;
+      totalEl.textContent = formatUGX(total);
+      reserveBtn.disabled = false;
+    }
+
+    document.getElementById('reserveBtn').addEventListener('click', async () => {
+      const alertBox = document.getElementById('alertBox');
+      alertBox.innerHTML = '';
+
+      const user = await getCurrentUser();
+      if (!user) {
+        window.location.href = `/login.html?redirect=/seatmap.html?showId=${showId}`;
+        return;
+      }
+
+      try {
+        const result = await apiRequest(`/shows/${showId}/reservations`, {
+          method: 'POST',
+          body: { seat_ids: Array.from(selectedSeatIds) },
+        });
+
+        activeReservation = result;
+        document.getElementById('reserveBtn').disabled = true;
+
+        const paymentSection = document.getElementById('paymentSection');
+        paymentSection.classList.remove('hidden');
+        document.getElementById('holdInfo').innerHTML = `
+          <div class="alert alert-info">
+            Held until ${formatDateTime(result.hold_expires_at)}. Total: ${formatUGX(result.total_amount)}.
+          </div>
+        `;
+        paymentSection.scrollIntoView({ behavior: 'smooth' });
+      } catch (err) {
+        showAlert(alertBox, err.message);
+        if (err.status === 409) {
+          // Seat conflict — refresh map to show current state
+          selectedSeatIds.clear();
+          await loadSeatMap();
+        }
+      }
+    });
+
+    document.getElementById('payBtn').addEventListener('click', async () => {
+      const alertBox = document.getElementById('alertBox');
+      alertBox.innerHTML = '';
+
+      if (!activeReservation) return;
+
+      const method = document.getElementById('paymentMethod').value;
+
+      try {
+        await apiRequest(`/reservations/${activeReservation.reservation_id}/pay`, {
+          method: 'POST',
+          body: { method },
+        });
+
+        showAlert(alertBox, 'Payment successful! Your booking is confirmed.', 'success');
+        document.getElementById('paymentSection').classList.add('hidden');
+        activeReservation = null;
+        selectedSeatIds.clear();
+        await loadSeatMap();
+        setTimeout(() => (window.location.href = '/my-bookings.html'), 1500);
+      } catch (err) {
+        showAlert(alertBox, err.message);
+        if (err.status === 410) {
+          activeReservation = null;
+          document.getElementById('paymentSection').classList.add('hidden');
+          selectedSeatIds.clear();
+          await loadSeatMap();
+        }
+      }
+    });
+
+    document.getElementById('cancelHoldBtn').addEventListener('click', async () => {
+      if (!activeReservation) return;
+      try {
+        await apiRequest(`/reservations/${activeReservation.reservation_id}/cancel`, { method: 'POST' });
+      } catch (err) {
+        // ignore — proceed to refresh regardless
+      }
+      activeReservation = null;
+      document.getElementById('paymentSection').classList.add('hidden');
+      selectedSeatIds.clear();
+      await loadSeatMap();
+      updateSummary();
+    });
+
+    init();
+  </script>
+</body>
+</html>

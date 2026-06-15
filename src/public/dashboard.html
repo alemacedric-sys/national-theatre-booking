@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Dashboard — National Theatre Booking</title>
+  <link rel="stylesheet" href="/css/style.css" />
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+</head>
+<body>
+  <nav class="navbar" id="navbar"></nav>
+
+  <div class="page">
+    <div class="container">
+      <h1>Analytics Dashboard</h1>
+      <div id="alertBox"></div>
+
+      <div class="grid grid-4 mb-2">
+        <div class="card kpi-card">
+          <div class="kpi-value" id="kpiRevenue">—</div>
+          <div class="kpi-label">Total Revenue</div>
+        </div>
+        <div class="card kpi-card">
+          <div class="kpi-value" id="kpiBookings">—</div>
+          <div class="kpi-label">Confirmed Bookings</div>
+        </div>
+        <div class="card kpi-card">
+          <div class="kpi-value" id="kpiSeats">—</div>
+          <div class="kpi-label">Total Seats</div>
+        </div>
+        <div class="card kpi-card">
+          <div class="kpi-value" id="kpiUpcoming">—</div>
+          <div class="kpi-label">Upcoming Shows</div>
+        </div>
+      </div>
+
+      <div class="grid grid-2">
+        <div class="chart-container">
+          <h3>Revenue by Event</h3>
+          <canvas id="revenueChart"></canvas>
+        </div>
+        <div class="chart-container">
+          <h3>Seat Category Popularity</h3>
+          <canvas id="categoryChart"></canvas>
+        </div>
+        <div class="chart-container">
+          <h3>Occupancy by Show (%)</h3>
+          <canvas id="occupancyChart"></canvas>
+        </div>
+        <div class="chart-container">
+          <h3>Bookings Over Time (30 days)</h3>
+          <canvas id="bookingsChart"></canvas>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/js/common.js"></script>
+  <script>
+    const CHART_COLORS = ['#d4a843', '#5a8fd6', '#8e7bd6', '#4caf7d', '#e0566f', '#e0a956'];
+
+    async function init() {
+      const user = await requireAuth(['admin', 'manager']);
+      if (!user) return;
+      await loadDashboard();
+    }
+
+    async function loadDashboard() {
+      const alertBox = document.getElementById('alertBox');
+      try {
+        const [summary, revenue, occupancy, bookingsOverTime, categories] = await Promise.all([
+          apiRequest('/analytics/summary'),
+          apiRequest('/analytics/revenue-by-event'),
+          apiRequest('/analytics/occupancy'),
+          apiRequest('/analytics/bookings-over-time'),
+          apiRequest('/analytics/seat-category-popularity'),
+        ]);
+
+        document.getElementById('kpiRevenue').textContent = formatUGX(summary.total_revenue);
+        document.getElementById('kpiBookings').textContent = summary.total_bookings;
+        document.getElementById('kpiSeats').textContent = summary.total_seats;
+        document.getElementById('kpiUpcoming').textContent = summary.upcoming_shows;
+
+        renderRevenueChart(revenue.data);
+        renderCategoryChart(categories.data);
+        renderOccupancyChart(occupancy.data);
+        renderBookingsChart(bookingsOverTime.data);
+      } catch (err) {
+        showAlert(alertBox, err.message);
+      }
+    }
+
+    function renderRevenueChart(data) {
+      new Chart(document.getElementById('revenueChart'), {
+        type: 'bar',
+        data: {
+          labels: data.map((d) => d.event_title),
+          datasets: [
+            {
+              label: 'Revenue (UGX)',
+              data: data.map((d) => d.revenue),
+              backgroundColor: CHART_COLORS[0],
+            },
+          ],
+        },
+        options: { responsive: true, plugins: { legend: { display: false } } },
+      });
+    }
+
+    function renderCategoryChart(data) {
+      new Chart(document.getElementById('categoryChart'), {
+        type: 'doughnut',
+        data: {
+          labels: data.map((d) => d.category),
+          datasets: [
+            {
+              data: data.map((d) => d.count),
+              backgroundColor: CHART_COLORS,
+            },
+          ],
+        },
+        options: { responsive: true },
+      });
+    }
+
+    function renderOccupancyChart(data) {
+      new Chart(document.getElementById('occupancyChart'), {
+        type: 'bar',
+        data: {
+          labels: data.map((d) => `${d.event_title} (${formatDateTime(d.date_time)})`),
+          datasets: [
+            {
+              label: 'Occupancy %',
+              data: data.map((d) => d.occupancy_rate),
+              backgroundColor: CHART_COLORS[1],
+            },
+          ],
+        },
+        options: {
+          responsive: true,
+          plugins: { legend: { display: false } },
+          scales: { y: { max: 100 } },
+        },
+      });
+    }
+
+    function renderBookingsChart(data) {
+      new Chart(document.getElementById('bookingsChart'), {
+        type: 'line',
+        data: {
+          labels: data.map((d) => d.date),
+          datasets: [
+            {
+              label: 'Bookings',
+              data: data.map((d) => d.bookings),
+              borderColor: CHART_COLORS[3],
+              backgroundColor: 'rgba(76, 175, 125, 0.2)',
+              tension: 0.3,
+              fill: true,
+            },
+          ],
+        },
+        options: { responsive: true },
+      });
+    }
+
+    renderNavbar();
+    init();
+  </script>
+</body>
+</html>
